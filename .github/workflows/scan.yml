@@ -1,0 +1,42 @@
+name: Coin alerts
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          cat > scan.mjs <<'JS'
+          const {TOPIC,TEST}=process.env, D='https://api.dexscreener.com';
+          if(!TOPIC) throw Error('Add the NTFY_TOPIC secret');
+          const get=async u=>{const r=await fetch(u);if(!r.ok)throw Error(r.status+' '+u);return r.json()};
+          const send=async(title,message,click)=>{const r=await fetch('https://ntfy.sh/',{method:'POST',body:JSON.stringify({topic:TOPIC,title,message,click})});if(!r.ok)throw Error('ntfy '+r.status)};
+          if(TEST==='true') await send('Coin Radar','Test alert: notifications work');
+          const sent=await (await fetch(`https://ntfy.sh/${TOPIC}/json?poll=1&since=12h`)).text();
+          const feeds=await Promise.all(['/token-profiles/latest/v1','/token-boosts/latest/v1'].map(u=>get(D+u)));
+          const mints=[...new Set(feeds.flat().filter(x=>x.chainId==='solana').map(x=>x.tokenAddress))];
+          const best={};
+          for(let i=0;i<mints.length;i+=30)
+            for(const p of await get(D+'/tokens/v1/solana/'+mints.slice(i,i+30))){
+              const m=p.baseToken.address;
+              if(!best[m]||(p.liquidity?.usd||0)>(best[m].liquidity?.usd||0))best[m]=p;
+            }
+          for(const [m,p] of Object.entries(best)){
+            const liq=p.liquidity?.usd||0, t=p.txns?.h1||{buys:0,sells:0}, n=t.buys+t.sells;
+            let s=Math.min((p.volume?.h1||0)/(liq||1),2)*20+(n?Math.max(0,t.buys/n-.5)*80:0)
+              +Math.min(n/500,1)*20+((Date.now()-p.pairCreatedAt)/36e5<24?10:0)+Math.min(liq/50000,1)*10;
+            if(liq<15000||s<70||(p.priceChange?.h1||0)>300||t.sells<n*.05||sent.includes(m))continue;
+            try{
+              const risks=(await get(`https://api.rugcheck.xyz/v1/tokens/${m}/report/summary`)).risks||[];
+              if(risks.some(x=>x.level==='danger'))continue;
+              s-=risks.length*8;
+            }catch(e){console.log(e.message);continue}
+            if(s>=70)await send(`${p.baseToken.symbol}: score ${Math.min(100,Math.round(s))}`,`Liquidity $${Math.round(liq)}. Research it first.\n${m}`,`https://dexscreener.com/solana/${m}`);
+          }
+          JS
+          node scan.mjs
