@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Coin Radar">
+<title>Coin Radar</title>
+<style>
+:root{color-scheme:dark;--bg:#07051c;--card:#15113a;--ink:#f2f0ff;--mute:#a7a1d6;--go:#3dffc0;--bad:#ff6b8b;--accent:#3dffc0}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 0,#2a1670,var(--bg) 420px);color:var(--ink);font:16px/1.4 ui-rounded,-apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px);text-align:center}
+h1{margin:8px 0;font-size:38px;text-shadow:0 0 18px #8b5cff}p{margin:4px 0;color:var(--mute);font-size:14px}
+#radar{width:170px;height:170px;margin:18px auto;border-radius:50%;border:2px solid var(--go);box-shadow:0 0 30px #3dffc055;background:repeating-radial-gradient(circle,#0000 0 27px,#3dffc044 28px 29px);position:relative}
+#radar::after{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(#0000 270deg,#3dffc099);animation:spin 4s linear infinite}
+.busy #radar::after{animation-duration:.8s}@keyframes spin{to{rotate:1turn}}
+@media(prefers-reduced-motion:reduce){#radar::after{animation:none}}
+button{font:inherit;font-weight:700;border:0;border-radius:99px;padding:12px 20px;background:var(--accent);color:var(--bg);margin:8px 4px;box-shadow:0 0 18px #3dffc066}
+article{text-align:left;background:var(--card);border:1px solid #8b5cff66;border-radius:18px;padding:16px;margin:14px 0;box-shadow:0 0 22px #8b5cff33}
+.top{display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:22px}
+.ring{width:58px;height:58px;border-radius:50%;display:grid;place-items:center;font-size:18px;background:radial-gradient(var(--card) 58%,#0000 60%),conic-gradient(var(--go) calc(var(--s)*1%),#332b6b 0)}
+a{color:var(--accent);margin-right:14px}.go{color:var(--go)}.bad{color:var(--bad)}
+</style></head><body>
+<h1>Coin Radar</h1>
+<p>New Solana tokens, scored on momentum and risk. A high score is not a buy signal.</p>
+<div id="radar"></div>
+<button id="scan">Scan now</button><button id="picks">My paper picks</button>
+<p id="status">Tap Scan now.</p><div id="list"></div>
+<script>
+const DEX='https://api.dexscreener.com',$=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const usd=n=>'$'+Intl.NumberFormat('en',{notation:'compact'}).format(n||0);
+let saved={};try{saved=JSON.parse(localStorage.picks||'{}')}catch(e){}
+let found=[];
+async function get(u){const r=await fetch(u);if(!r.ok)throw Error(r.status);return r.json()}
+async function pairs(mints){
+  const best={};
+  for(let i=0;i<mints.length;i+=30){
+    for(const p of await get(DEX+'/tokens/v1/solana/'+mints.slice(i,i+30).join(','))){
+      const m=p.baseToken.address;
+      if(!best[m]||(p.liquidity?.usd||0)>(best[m].liquidity?.usd||0))best[m]=p;
+    }
+  }
+  return best;
+}
+function score(p){
+  const liq=p.liquidity?.usd||0,v1=p.volume?.h1||0,t=p.txns?.h1||{buys:0,sells:0};
+  const age=(Date.now()-p.pairCreatedAt)/36e5,n=t.buys+t.sells;
+  let s=Math.min(v1/(liq||1),2)*20;              // volume vs liquidity
+  s+=n?Math.max(0,t.buys/n-.5)*80:0;             // buy pressure
+  s+=Math.min(n/500,1)*20;                       // activity
+  s+=age<24?10:0; s+=Math.min(liq/50000,1)*10;
+  const flags=[];
+  if(liq<15000)flags.push('Low liquidity'),s-=30;
+  if(n>30&&t.sells<n*.05)flags.push('Almost no sells: possible honeypot'),s-=40;
+  if((p.priceChange?.h1||0)>300)flags.push('Already up over 300% this hour'),s-=15;
+  return{s,flags};
+}
+async function rug(c){
+  try{
+    const r=await get('https://api.rugcheck.xyz/v1/tokens/'+c.mint+'/report/summary');
+    for(const x of r.risks||[]){c.flags.push(x.name);c.s-=x.level==='danger'?25:8}
+  }catch(e){c.flags.push('Safety check unavailable');c.s-=10}
+}
+function card(c){
+  const p=c.p,old=saved[c.mint],now=+p.priceUsd;
+  const change=old?((now/old.price-1)*100):null;
+  return `<article><div class="top"><span>${esc(p.baseToken.symbol)}</span>${c.s==null?'':`<span class="ring" style="--s:${Math.max(0,Math.min(100,Math.round(c.s)))}">${Math.max(0,Math.min(100,Math.round(c.s)))}</span>`}</div>
+<p>Liquidity ${usd(p.liquidity?.usd)}, 1h volume ${usd(p.volume?.h1)}, 1h price ${esc(p.priceChange?.h1??0)}%</p>
+${(c.flags||[]).map(f=>`<p class="bad">${esc(f)}</p>`).join('')}
+${old?`<p class="${change<0?'bad':'go'}">Since you saved it: ${change.toFixed(1)}%</p>`:''}
+<button data-m="${esc(c.mint)}">${old?'Remove pick':'Paper buy'}</button>
+<a href="https://dexscreener.com/solana/${esc(c.mint)}" target="_blank">Chart</a><a href="https://x.com/search?q=${esc(c.mint)}" target="_blank">Posts on X</a></article>`;
+}
+const draw=()=>$('list').innerHTML=found.map(card).join('');
+async function run(load){
+  document.body.className='busy';$('status').textContent='Scanning…';$('list').innerHTML='';
+  try{found=await load();draw();
+    $('status').textContent=found.length?'Updated '+new Date().toLocaleTimeString():'Nothing to show yet.';
+  }catch(e){$('status').textContent='Couldn’t load data. Wait a minute and try again.'}
+  document.body.className='';
+}
+$('scan').onclick=()=>run(async()=>{
+  const feeds=await Promise.all(['/token-profiles/latest/v1','/token-boosts/latest/v1'].map(u=>get(DEX+u)));
+  const mints=[...new Set(feeds.flat().filter(x=>x.chainId==='solana').map(x=>x.tokenAddress))];
+  const list=Object.entries(await pairs(mints)).map(([mint,p])=>({mint,p,...score(p)}))
+    .sort((a,b)=>b.s-a.s).slice(0,12);
+  await Promise.all(list.map(rug));
+  return list.sort((a,b)=>b.s-a.s);
+});
+$('picks').onclick=()=>run(async()=>Object.entries(await pairs(Object.keys(saved))).map(([mint,p])=>({mint,p,flags:[]})));
+$('list').onclick=e=>{
+  const m=e.target.dataset.m;if(!m)return;
+  if(saved[m])delete saved[m];else saved[m]={price:+found.find(c=>c.mint===m).p.priceUsd};
+  try{localStorage.picks=JSON.stringify(saved)}catch(x){}
+  draw();
+};
+</script></body></html>
